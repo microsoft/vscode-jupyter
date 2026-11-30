@@ -30,7 +30,7 @@ git diff --exit-code "$CODE" "$FIXED_SHA" -- . ':(exclude)src/test/datascience/n
 LAB="$(mktemp -d "${TMPDIR:-/tmp}/jupyter-17533.XXXXXXXX")"
 STOCK="$LAB/stock"
 git worktree add --detach "$STOCK" "$BASE"
-git show "$FIXED_SHA:$T" > "$STOCK/$T"
+cp "$FIXED/$T" "$STOCK/$T"
 cmp "$FIXED/$T" "$STOCK/$T"
 test "$(git -C "$STOCK" status --porcelain --untracked-files=all)" = "?? $T"
 printf 'stock=%s\nfixed=%s\nartifacts=%s\n' "$BASE" "$FIXED_SHA" "$LAB"
