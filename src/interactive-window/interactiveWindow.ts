@@ -40,7 +40,12 @@ import { ExportFormat } from '../notebooks/export/types';
 import { generateCellsFromNotebookDocument } from './editor-integration/cellFactory';
 import { CellMatcher } from './editor-integration/cellMatcher';
 import { IInteractiveWindow, IInteractiveWindowDebugger, IInteractiveWindowDebuggingManager } from './types';
-import { generateInteractiveCode, generateInteractiveMarkdown, getInteractiveCellMetadata } from './helpers';
+import {
+    generateInteractiveCode,
+    generateInteractiveMarkdown,
+    getInteractiveCellMetadata,
+    splitInteractiveMarkdownAndCode
+} from './helpers';
 import { getFilePath } from '../platform/common/platform/fs-paths';
 import {
     ICodeGeneratorFactory,
@@ -50,9 +55,7 @@ import {
 import { IDataScienceErrorHandler } from '../kernels/errors/types';
 import { CellExecutionCreator } from '../kernels/execution/cellExecutionCreator';
 import { chainWithPendingUpdates } from '../kernels/execution/notebookUpdater';
-import { parseForComments } from '../platform/common/utils';
 import { KernelController } from '../kernels/kernelController';
-import { splitLines } from '../platform/common/helpers';
 import {
     InteractiveWindowController as InteractiveController,
     InteractiveControllerFactory
@@ -344,26 +347,8 @@ export class InteractiveWindow implements IInteractiveWindow {
         this.updateOwners(fileUri);
 
         // Code may have markdown inside of it, if so, split into two cells
-        const split = splitLines(code, { trim: false });
         const matcher = new CellMatcher(this.configuration.getSettings(fileUri));
-        let firstNonMarkdown = -1;
-        if (matcher.isMarkdown(split[0])) {
-            parseForComments(
-                split,
-                (_s, _i) => noop(),
-                (s, i) => {
-                    // Make sure there's actually some code.
-                    if (s && s.length > 0 && firstNonMarkdown === -1) {
-                        firstNonMarkdown = i;
-                    }
-                }
-            );
-        }
-
-        const cells =
-            firstNonMarkdown > 0
-                ? [split.slice(0, firstNonMarkdown).join('\n'), split.slice(firstNonMarkdown).join('\n')]
-                : [code];
+        const cells = splitInteractiveMarkdownAndCode(code, matcher);
 
         // Multiple cells that have split our code.
         logger.trace(`IW.submitCode[${submitId}] queuing ${cells.length} sub-cell(s)`);

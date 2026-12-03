@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 import { assert } from 'chai';
-import { generateInteractiveMarkdown } from './helpers';
+import { CellMatcher } from './editor-integration/cellMatcher';
+import { generateInteractiveMarkdown, splitInteractiveMarkdownAndCode } from './helpers';
 
 suite('Interactive Window Helpers', () => {
     test('generateInteractiveMarkdown preserves blank lines and indentation in triple-quoted comments', () => {
@@ -93,6 +94,39 @@ suite('Interactive Window Helpers', () => {
             {
                 hash: hashExpected,
                 singleLineQuote: 'Single line markdown'
+            }
+        );
+    });
+
+    test('splitInteractiveMarkdownAndCode ignores whitespace-only blank lines before triple-quoted markdown and splits at actual code', () => {
+        const matcher = new CellMatcher();
+        const markdownWithSpacesBeforeQuotes = [
+            '#%% [markdown]',
+            '    ',
+            '"""',
+            '# Title',
+            '',
+            '- item 1',
+            '    - item 2',
+            '"""'
+        ].join('\n');
+
+        const markdownOnlyCells = splitInteractiveMarkdownAndCode(markdownWithSpacesBeforeQuotes, matcher);
+
+        const markdownFollowedByCode = ['#%% [markdown]', '    ', '# Heading', '    ', 'x = 1', 'print(x)'].join('\n');
+
+        const mixedCells = splitInteractiveMarkdownAndCode(markdownFollowedByCode, matcher);
+
+        assert.deepStrictEqual(
+            {
+                markdownOnlyCount: markdownOnlyCells.length,
+                renderedMarkdown: generateInteractiveMarkdown(markdownOnlyCells[0]),
+                mixedCells
+            },
+            {
+                markdownOnlyCount: 1,
+                renderedMarkdown: ['# Title', '', '- item 1', '    - item 2'].join('\n'),
+                mixedCells: ['#%% [markdown]\n    \n# Heading\n    ', 'x = 1\nprint(x)']
             }
         );
     });
