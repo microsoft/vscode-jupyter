@@ -40,8 +40,7 @@ import { ExportFormat } from '../notebooks/export/types';
 import { generateCellsFromNotebookDocument } from './editor-integration/cellFactory';
 import { CellMatcher } from './editor-integration/cellMatcher';
 import { IInteractiveWindow, IInteractiveWindowDebugger, IInteractiveWindowDebuggingManager } from './types';
-import { generateInteractiveCode } from './helpers';
-import { getInteractiveCellMetadata } from './helpers';
+import { generateInteractiveCode, generateInteractiveMarkdown, getInteractiveCellMetadata } from './helpers';
 import { getFilePath } from '../platform/common/platform/fs-paths';
 import {
     ICodeGeneratorFactory,
@@ -51,7 +50,7 @@ import {
 import { IDataScienceErrorHandler } from '../kernels/errors/types';
 import { CellExecutionCreator } from '../kernels/execution/cellExecutionCreator';
 import { chainWithPendingUpdates } from '../kernels/execution/notebookUpdater';
-import { generateMarkdownFromCodeLines, parseForComments } from '../platform/common/utils';
+import { parseForComments } from '../platform/common/utils';
 import { KernelController } from '../kernels/kernelController';
 import { splitLines } from '../platform/common/helpers';
 import {
@@ -582,7 +581,7 @@ export class InteractiveWindow implements IInteractiveWindow {
         const settings = this.configuration.getSettings(this.owningResource);
         const isMarkdown = this.cellMatcher.getCellType(code) === MARKDOWN_LANGUAGE;
         const strippedCode = isMarkdown
-            ? generateMarkdownFromCodeLines(splitLines(code)).join('')
+            ? generateInteractiveMarkdown(code)
             : generateInteractiveCode(code, settings, this.cellMatcher);
         const interactiveWindowCellMarker = this.cellMatcher.getFirstMarker(code);
 

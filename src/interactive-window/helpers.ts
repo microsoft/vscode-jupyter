@@ -4,7 +4,11 @@
 import { NotebookCell } from 'vscode';
 import { dedentCode, splitLines } from '../platform/common/helpers';
 import { IJupyterSettings } from '../platform/common/types';
-import { appendLineFeed, removeLinesFromFrontAndBackNoConcat } from '../platform/common/utils';
+import {
+    appendLineFeed,
+    generateMarkdownFromCodeLines,
+    removeLinesFromFrontAndBackNoConcat
+} from '../platform/common/utils';
 import { uncommentMagicCommands } from './editor-integration/cellFactory';
 import { CellMatcher } from './editor-integration/cellMatcher';
 import { InteractiveCellMetadata } from './editor-integration/types';
@@ -35,4 +39,13 @@ export function generateInteractiveCode(code: string, settings: IJupyterSettings
     );
 
     return dedentCode(withMagicsAndLinefeeds.join(''));
+}
+
+/**
+ * Given a string representing a Python markdown cell (with a #%% [markdown] marker),
+ * return the markdown content suitable for adding to an Interactive Window NotebookCell.
+ */
+export function generateInteractiveMarkdown(code: string): string {
+    const lines = removeLinesFromFrontAndBackNoConcat(splitLines(code, { trim: false, removeEmptyEntries: false }));
+    return generateMarkdownFromCodeLines(lines).join('\n');
 }
