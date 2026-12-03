@@ -9,6 +9,7 @@ import * as path from '../../../platform/vscode-path/path';
 import * as sinon from 'sinon';
 import { anything, instance, mock, when, verify, capture } from 'ts-mockito';
 import { KernelProcess, TcpPortUsage } from './kernelProcess.node';
+import * as posixTermination from './posixKernelProcessTermination.node';
 import {
     IProcessService,
     IProcessServiceFactory,
@@ -30,8 +31,14 @@ import {
 import { CancellationTokenSource, Uri } from 'vscode';
 import { dispose } from '../../../platform/common/utils/lifecycle';
 import { noop } from '../../../test/core';
-import { ChildProcess } from 'child_process';
+import { ChildProcess, execFile, spawn } from 'child_process';
+import { randomBytes } from 'crypto';
+import { once } from 'events';
+import { createServer, Socket } from 'net';
+import { env, execPath } from 'process';
+import { createInterface } from 'readline';
 import { EventEmitter } from 'stream';
+import { promisify } from 'util';
 import { PythonKernelInterruptDaemon } from '../finder/pythonKernelInterruptDaemon.node';
 import { JupyterPaths } from '../finder/jupyterPaths.node';
 import { waitForCondition } from '../../../test/common.node';
@@ -39,9 +46,11 @@ import { IS_REMOTE_NATIVE_TEST } from '../../../test/constants';
 import { logger } from '../../../platform/logging';
 import { IPlatformService } from '../../../platform/common/platform/types';
 import { IPythonExecutionFactory, IPythonExecutionService } from '../../../platform/interpreter/types.node';
-import { createObservable } from '../../../platform/common/process/proc.node';
+import { createObservable, ProcessService } from '../../../platform/common/process/proc.node';
 import { ServiceContainer } from '../../../platform/ioc/container';
 import { IServiceContainer } from '../../../platform/ioc/types';
+import { disposeAsync } from '../../../platform/common/utils';
+import { raceTimeoutError } from '../../../platform/common/utils/async';
 
 suite('Kernel Process', () => {
     ['watiForPortsToBeUsed experiments disabled', 'watiForPortsToBeUsed experiments enabled'].forEach(
@@ -76,6 +85,7 @@ suite('Kernel Process', () => {
                 let daemon: PythonKernelInterruptDaemon;
                 let proc: ChildProcess;
                 let jupyterPaths: JupyterPaths;
+                let platform: IPlatformService;
                 const jupyterRuntimeDir = Uri.file(path.join('hello', 'jupyter', 'runtime'));
                 setup(() => {
                     experiment = mock<IExperimentService>();
@@ -143,7 +153,7 @@ suite('Kernel Process', () => {
                     (instance(daemon) as any).then = undefined;
                     sinon.stub(TcpPortUsage, 'waitUntilUsed').callsFake(() => Promise.resolve());
                     when(jupyterPaths.getRuntimeDir()).thenResolve(jupyterRuntimeDir);
-                    const platform = mock<IPlatformService>();
+                    platform = mock<IPlatformService>();
                     when(platform.isWindows).thenReturn(false);
                     kernelProcess = new KernelProcess(
                         instance(processServiceFactory),
@@ -164,6 +174,95 @@ suite('Kernel Process', () => {
                 teardown(() => {
                     sinon.restore();
                     disposables = dispose(disposables);
+                });
+                suite('termination', () => {
+                    let child: ChildProcess;
+                    let kill: sinon.SinonStub;
+                    let track: sinon.SinonStub;
+                    setup(() => {
+                        child = Object.assign(new ChildProcess(), { pid: 12345 });
+                        kill = sinon.stub(child, 'kill').callsFake(() => {
+                            Object.assign(child, { killed: true });
+                            return true;
+                        });
+                        sinon.stub(ProcessService, 'isAlive').returns(false);
+                        track = sinon.stub(posixTermination, 'trackKernelProcessForHostExit');
+                        when(connectionMetadata.kind).thenReturn('startUsingLocalKernelSpec');
+                        when(connectionMetadata.kernelSpec).thenReturn({
+                            argv: ['node', '-f', '{connection_file}'],
+                            display_name: 'Test',
+                            name: 'test',
+                            executable: 'node'
+                        });
+                        when(processService.execObservable(anything(), anything(), anything())).thenReturn({
+                            dispose: noop,
+                            out: observableOutput,
+                            proc: child
+                        });
+                        when(fs.delete(anything())).thenResolve();
+                    });
+                    teardown(() => {
+                        if (child.exitCode === null && child.signalCode === null) {
+                            Object.assign(child, { exitCode: 0 });
+                            child.emit('exit', 0, null);
+                        }
+                        kernelProcess.dispose();
+                    });
+
+                    test('escalates once, 2 seconds after root SIGTERM, even when killed is true', async () => {
+                        await kernelProcess.launch('', 0, token.token);
+                        sinon.assert.calledOnceWithExactly(track, child);
+                        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                        const disposal = disposeAsync(kernelProcess);
+                        kernelProcess.dispose();
+                        clock.tick(500);
+                        sinon.assert.notCalled(kill);
+                        await clock.tickAsync(0);
+                        await disposal;
+
+                        assert.deepStrictEqual(kill.args, [[]]);
+                        assert.isTrue(child.killed);
+                        await clock.tickAsync(1_999);
+                        assert.deepStrictEqual(kill.args, [[]]);
+                        await clock.tickAsync(1);
+                        assert.deepStrictEqual(kill.args, [[], ['SIGKILL']]);
+                    });
+
+                    [
+                        { description: 'code', code: 0, signal: null },
+                        { description: 'signal', code: null, signal: 'SIGTERM' as NodeJS.Signals }
+                    ].forEach(({ description, code, signal }) => {
+                        test(`a cooperative ${description} exit cancels escalation`, async () => {
+                            await kernelProcess.launch('', 0, token.token);
+                            const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                            const timersBefore = clock.countTimers();
+                            const exitListenersBefore = child.listenerCount('exit');
+                            const disposal = disposeAsync(kernelProcess);
+                            await clock.tickAsync(0);
+                            await disposal;
+
+                            assert.deepStrictEqual(kill.args, [[]]);
+                            assert.strictEqual(clock.countTimers(), timersBefore + 1);
+                            assert.strictEqual(child.listenerCount('exit'), exitListenersBefore + 1);
+                            Object.assign(child, { exitCode: code, signalCode: signal });
+                            child.emit('exit', code, signal);
+                            assert.strictEqual(clock.countTimers(), timersBefore);
+                            assert.strictEqual(child.listenerCount('exit'), exitListenersBefore);
+                            await clock.tickAsync(3_000);
+                            assert.deepStrictEqual(kill.args, [[]]);
+                        });
+                    });
+
+                    test('does not track or escalate a valid child on Windows', async () => {
+                        when(platform.isWindows).thenReturn(true);
+                        const escalate = sinon.spy(posixTermination, 'escalateKernelTermination');
+                        await kernelProcess.launch('', 0, token.token);
+                        await disposeAsync(kernelProcess);
+
+                        assert.deepStrictEqual(kill.args, [[]]);
+                        sinon.assert.notCalled(track);
+                        sinon.assert.notCalled(escalate);
+                    });
                 });
                 test('Ensure kernelspec json file is created & the temp file disposed (to prevent file handle being left open)', async () => {
                     const kernelSpec: IJupyterKernelSpec = {
@@ -352,6 +451,165 @@ suite('Kernel Process', () => {
             });
         }
     );
+});
+
+const terminationFixture = path.join(__dirname, '..', '..', '..', 'test', 'kernelProcessTerminationFixture.node.js');
+const execFileAsync = promisify(execFile);
+const fixtureEnv = { ...env, NODE_OPTIONS: '', VSC_JUPYTER_INSTRUMENT_CODE_FOR_COVERAGE: '' };
+
+async function workerHasStopped(pid: number): Promise<boolean> {
+    try {
+        const { stdout, stderr } = await execFileAsync('ps', ['-p', `${pid}`, '-o', 'stat='], { timeout: 5_000 });
+        if (stderr.trim() || !stdout.trim()) {
+            throw new Error(`Unexpected ps output: ${stdout} ${stderr}`);
+        }
+        return stdout.trim().startsWith('Z');
+    } catch (error) {
+        const result = error as { code?: string | number; stdout?: string; stderr?: string; killed?: boolean };
+        if (result.code === 1 && !result.stdout?.trim() && !result.stderr?.trim() && !result.killed) {
+            return true;
+        }
+        throw error;
+    }
+}
+
+async function observeNormalHostExit(register: boolean) {
+    const server = createServer({ allowHalfOpen: true });
+    const resources: {
+        host?: ChildProcess;
+        done?: Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>;
+        socket?: Socket;
+    } = {};
+    let cleaningUp = false;
+    let socketError: Error | undefined;
+    server.maxConnections = 1;
+    server.on('connection', (socket) => {
+        socket.on('error', (error) => (socketError = error));
+        if (cleaningUp) {
+            socket.destroy();
+        } else {
+            resources.socket = socket;
+        }
+    });
+    let stderr = '';
+    try {
+        await raceTimeoutError(
+            15_000,
+            new Error('Timed out observing normal host exit'),
+            (async () => {
+                const listening = once(server, 'listening');
+                server.listen(0, '127.0.0.1');
+                await listening;
+                if (cleaningUp) {
+                    server.close();
+                    return;
+                }
+                const address = server.address();
+                if (!address || typeof address === 'string') {
+                    throw new Error('Observer has no TCP address');
+                }
+                const connected = once(server, 'connection');
+                const token = randomBytes(24).toString('hex');
+                const runningHost = spawn(
+                    execPath,
+                    [terminationFixture, 'host', register ? 'registered' : 'control', `${address.port}`, token],
+                    { env: fixtureEnv, stdio: ['pipe', 'ignore', 'pipe'] }
+                );
+                resources.host = runningHost;
+                let spawnError: Error | undefined;
+                runningHost.on('error', (error) => (spawnError = error));
+                runningHost.stderr!.on('data', (data: Buffer) => (stderr += data.toString()));
+                runningHost.stdin!.on('error', (error) => (stderr += `stdin: ${error.message}\n`));
+                const hostDone = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>(
+                    (resolve) => {
+                        runningHost.once('close', (code, signal) => resolve({ code, signal, error: spawnError }));
+                    }
+                );
+                resources.done = hostDone;
+                const [socket] = (await Promise.race([
+                    connected,
+                    hostDone.then((result): never => {
+                        throw new Error(`Host exited before worker connected: ${JSON.stringify(result)}`);
+                    })
+                ])) as [Socket];
+                if (cleaningUp) {
+                    return;
+                }
+                const ended = new Promise<boolean>((resolve) => {
+                    socket.once('end', () => resolve(true));
+                    socket.once('close', () => resolve(false));
+                });
+                const reader = createInterface({ input: socket })[Symbol.asyncIterator]();
+                const ready = (await reader.next()).value || '';
+                const prefix = `READY ${token} `;
+                assert.isTrue(ready.startsWith(prefix), `Unexpected worker readiness: ${ready}`);
+                const pid = Number(ready.slice(prefix.length));
+                assert.isTrue(Number.isSafeInteger(pid) && pid > 0, `Invalid worker PID: ${ready}`);
+
+                runningHost.stdin!.end('exit\n');
+                const result = await hostDone;
+                assert.isUndefined(result.error, `Host spawn failed: ${result.error}`);
+                assert.strictEqual(result.code, 0, `Host failed: ${stderr}`);
+                assert.isNull(result.signal, `Host did not exit normally: ${result.signal}`);
+                if (register) {
+                    assert.isTrue(await ended, 'Worker connection closed without EOF');
+                    while (!cleaningUp && !(await workerHasStopped(pid))) {
+                        await new Promise((resolve) => setTimeout(resolve, 100));
+                    }
+                } else {
+                    socket.write(`PING ${token}\n`);
+                    assert.strictEqual((await reader.next()).value, `PONG ${token}`);
+                }
+            })()
+        );
+    } catch (error) {
+        const failure = error instanceof Error ? error.stack || error.message : String(error);
+        throw new Error(`${failure}\nHost stderr: ${stderr}\nSocket error: ${socketError}`);
+    } finally {
+        cleaningUp = true;
+        resources.socket?.destroy();
+        try {
+            const { host, done } = resources;
+            if (host && done) {
+                if (host.stdin && !host.stdin.destroyed && !host.stdin.writableEnded) {
+                    host.stdin.end();
+                }
+                if (host.pid && host.exitCode === null && host.signalCode === null) {
+                    host.kill('SIGKILL');
+                }
+                await raceTimeoutError(5_000, new Error('Timed out cleaning up fixture host'), done);
+            }
+        } finally {
+            if (server.listening) {
+                await new Promise<void>((resolve, reject) =>
+                    server.close((error) => (error ? reject(error) : resolve()))
+                );
+            }
+        }
+    }
+}
+
+suite('Kernel Process (host exit)', () => {
+    test('tracks live roots with one exit listener and continues past failed kills', async function () {
+        this.timeout(20_000);
+        await execFileAsync(execPath, [terminationFixture, 'registry'], {
+            env: fixtureEnv,
+            timeout: 15_000
+        });
+    });
+
+    [
+        { register: true, title: 'kills a SIGTERM-resistant worker on normal host exit' },
+        { register: false, title: 'leaves an unregistered worker responding after normal host exit' }
+    ].forEach(({ register, title }) => {
+        test(title, async function () {
+            if (os.platform() === 'win32') {
+                return this.skip();
+            }
+            this.timeout(30_000);
+            await observeNormalHostExit(register);
+        });
+    });
 });
 
 suite('Kernel Process', () => {
