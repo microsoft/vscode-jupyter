@@ -58,6 +58,7 @@ import { StopWatch } from '../../../platform/common/utils/stopWatch';
 import { ServiceContainer } from '../../../platform/ioc/container';
 import { ObservableDisposable } from '../../../platform/common/utils/lifecycle';
 import { getNotebookTelemetryTracker } from '../../telemetry/notebookTelemetry';
+import { escalateKernelTermination, trackKernelProcessForHostExit } from './posixKernelProcessTermination.node';
 
 const kernelOutputWithConnectionFile = 'To connect another client to this kernel, use:';
 // Exclude these warning messages, as users get confused about these when sharing logs.
@@ -360,7 +361,11 @@ export class KernelProcess extends ObservableDisposable implements IKernelProces
             );
             try {
                 this.interrupter?.dispose();
-                this._process?.kill(); // NOSONAR
+                const proc = this._process;
+                proc?.kill(); // NOSONAR
+                if (proc && !this.platform.isWindows) {
+                    escalateKernelTermination(proc);
+                }
                 if (!this.exitEventFired) {
                     this.exitEvent.fire({ stderr: '' });
                 }
@@ -655,6 +660,9 @@ export class KernelProcess extends ObservableDisposable implements IKernelProces
         }
         this._process = exeObs.proc;
         this._pid = exeObs.proc.pid;
+        if (!this.platform.isWindows) {
+            trackKernelProcessForHostExit(exeObs.proc);
+        }
         return exeObs;
     }
 
