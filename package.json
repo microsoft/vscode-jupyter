@@ -2287,7 +2287,7 @@
         "reflect-metadata": "0.2.2",
         "safe-buffer": "^5.2.1",
         "sanitize-filename": "^1.6.3",
-        "semver": "^5.7.2",
+        "semver": "^5.7.3",
         "slickgrid": "^2.4.17",
         "stack-trace": "0.0.10",
         "strip-comments": "^2.0.1",
