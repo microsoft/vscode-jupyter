@@ -32,7 +32,7 @@
     "@types/vscode": "^1.78.0",
     "@vscode/test-cli": "^0.0.8",
     "@vscode/test-electron": "^3.1.0",
-    "glob": "^7.1.2",
+    "glob": "^14.0.6",
     "mocha": "^10.8.2",
     "typescript": "^5.3.3"
   },
