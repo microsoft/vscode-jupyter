@@ -161,7 +161,7 @@ export interface ICommandNameArgumentTypeMapping {
     [DSCommands.MoveCellsDown]: [];
     [DSCommands.ChangeCellToMarkdown]: [];
     [DSCommands.ChangeCellToCode]: [];
-    [DSCommands.GotoNextCellInFile]: [];
+    [DSCommands.GotoNextCellInFile]: [options?: { changedOnly?: boolean }];
     [DSCommands.GotoPrevCellInFile]: [];
     [DSCommands.ScrollToCell]: [Uri, string];
     [DSCommands.ViewJupyterOutput]: [];

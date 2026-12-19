@@ -88,6 +88,12 @@ That keybinding states the `jupyter.runAndDebugCell` command should map to CTRL+
 
 The full list of context keys can be found here: https://github.com/microsoft/vscode-jupyter/wiki/Extensibility-for-other-extensions#context-keys-for-keybindings
 
+To skip unchanged cells in a saved Python script, bind the existing **Go to Next Cell** command with a Git filter in your keybindings.json.
+
+    { "key": "ctrl+alt+down", "command": "jupyter.gotoNextCellInFile", "args": { "changedOnly": true }, "when": "editorTextFocus && editorLangId == python" }
+
+This uses the built-in Git extension to find the next cell containing added or modified lines since HEAD, including staged edits. It stops at the end of the file and never executes code.
+
 ## Feature details
 
 Learn more about the rich features of the Jupyter extension:

@@ -51,7 +51,7 @@ export interface ICodeWatcher extends IDisposable {
     changeCellToMarkdown(): void;
     changeCellToCode(): void;
     debugCurrentCell(): Promise<void>;
-    gotoNextCell(): void;
+    gotoNextCell(changedOnly?: boolean): Promise<void>;
     gotoPreviousCell(): void;
 }
 
