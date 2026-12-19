@@ -436,8 +436,8 @@ export class CommandRegistry implements IDisposable, IExtensionSyncActivationSer
         this.getCurrentCodeWatcher()?.changeCellToCode();
     }
 
-    private async gotoNextCellInFile(): Promise<void> {
-        this.getCurrentCodeWatcher()?.gotoNextCell();
+    private async gotoNextCellInFile(options?: { changedOnly?: boolean }): Promise<void> {
+        await this.getCurrentCodeWatcher()?.gotoNextCell(options?.changedOnly === true);
     }
 
     private async gotoPrevCellInFile(): Promise<void> {

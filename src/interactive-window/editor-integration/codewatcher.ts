@@ -8,6 +8,7 @@ import {
     commands,
     Event,
     EventEmitter,
+    extensions,
     NotebookDocument,
     Position,
     Range,
@@ -20,6 +21,8 @@ import {
     workspace
 } from 'vscode';
 
+import { getFilePath } from '../../platform/common/platform/fs-paths';
+import { nextEditedCell } from './nextEditedCell';
 import { ICellRange, IConfigurationService, IDisposable, Resource } from '../../platform/common/types';
 import { isUri, noop } from '../../platform/common/utils/misc';
 import { capturePerfTelemetry, captureUsageTelemetry, sendTelemetryEvent } from '../../telemetry';
@@ -695,13 +698,47 @@ export class CodeWatcher implements ICodeWatcher {
     }
 
     @capturePerfTelemetry(Telemetry.GotoNextCellInFile)
-    public gotoNextCell() {
+    public async gotoNextCell(changedOnly = false) {
         const editor = window.activeTextEditor;
         if (!editor || !editor.selection) {
             return;
         }
 
         const currentSelection = editor.selection;
+        if (changedOnly) {
+            const { document } = editor;
+            const { uri, version } = document;
+            if (document.isDirty || uri.scheme !== 'file' || document !== this.document) {
+                return;
+            }
+            interface GitExtension {
+                getAPI(version: 1): {
+                    getRepository(resource: Uri): { diffWithHEAD(path: string): Promise<string> } | null;
+                };
+            }
+            try {
+                const git = await extensions.getExtension<GitExtension>('vscode.git')?.activate();
+                const repository = git?.getAPI(1).getRepository(uri);
+                if (!repository) {
+                    return;
+                }
+                const patch = await repository.diffWithHEAD(getFilePath(uri));
+                if (
+                    editor !== window.activeTextEditor ||
+                    document.version !== version ||
+                    !currentSelection.isEqual(editor.selection)
+                ) {
+                    return;
+                }
+                const next = nextEditedCell(this.cells, currentSelection.start.line, patch);
+                if (next) {
+                    this.advanceToRange(next.range);
+                }
+            } catch {
+                // No usable Git comparison. Keep the cursor in the current cell.
+            }
+            return;
+        }
 
         const currentRunCellLens = this.getCurrentCellLens(currentSelection.start);
         const nextRunCellLens = this.getNextCellLens(currentSelection.start);
