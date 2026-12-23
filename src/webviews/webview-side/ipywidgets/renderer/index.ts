@@ -6,6 +6,7 @@ import type * as nbformat from '@jupyterlab/nbformat';
 import { ActivationFunction, OutputItem, RendererContext } from 'vscode-notebook-renderer';
 import { createDeferred, Deferred } from '../../../../platform/common/utils/async';
 import { NotebookMetadata } from '../../../../platform/common/utils';
+import { noop } from '../../../../platform/common/utils/misc';
 import { logErrorMessage } from '../../react-common/logger';
 
 function convertVSCodeOutputToExecuteResultOrDisplayData(outputItem: OutputItem):
@@ -33,26 +34,34 @@ class FallbackRenderer extends Error {
 }
 
 /**
+ * How long to wait for the Kernel script before giving up.
+ */
+const KERNEL_SCRIPT_TIMEOUT_MS = 10_000;
+
+/**
  * Gets the renderer function exposed by the Kernel script.
  * Call this only if we know that a kernel has been selected.
+ *
+ * VS Code loads the Kernel script (a `notebookPreload`) when it creates the webview of a notebook.
+ * If this extension was installed while the notebook was open, then the script will never get loaded into that webview.
  */
 async function getRendererFunction() {
-    const promise = new Promise<Function>((resolve) => {
+    return new Promise<Function>((resolve, reject) => {
+        const giveUpAt = Date.now() + KERNEL_SCRIPT_TIMEOUT_MS;
         const getRendererFuncImpl = () => {
-            const renderOutputFunc =
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                (window as any).ipywidgetsKernel?.renderOutput || (global as any).ipywidgetsKernel?.renderOutput;
-            if (renderOutputFunc) {
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                (window as any).ipywidgetsKernel.initialize();
-                resolve(renderOutputFunc);
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const ipywidgetsKernel = (window as any).ipywidgetsKernel;
+            if (ipywidgetsKernel?.renderOutput) {
+                ipywidgetsKernel.initialize();
+                resolve(ipywidgetsKernel.renderOutput);
+            } else if (Date.now() >= giveUpAt) {
+                reject(new Error('The scripts for Jupyter Widgets are not loaded. Close and reopen the notebook.'));
             } else {
                 setTimeout(getRendererFuncImpl, 100);
             }
         };
         getRendererFuncImpl();
     });
-    return promise;
 }
 export const activate: ActivationFunction = (context) => {
     const logger = (message: string, category?: 'info' | 'error') => {
@@ -190,6 +199,8 @@ export const activate: ActivationFunction = (context) => {
                 // Query this state when loading ipywidgets from the notebook metadata.
                 // const info = await rendererInitPromise.promise;
                 const renderOutputFuncPromise = getRendererFunction();
+                // Not awaited when rendering a fallback, in which case it does not matter if this fails.
+                renderOutputFuncPromise.catch(noop);
                 const { hasWidgetState, kernelSelected } = await doesKernelHaveWidgetState(widgetModel.model_id);
                 const renderOutputFunc = hasWidgetState && kernelSelected ? await renderOutputFuncPromise : undefined;
                 if (!hasWidgetState) {
@@ -218,9 +229,8 @@ export const activate: ActivationFunction = (context) => {
         },
         disposeOutputItem(id?: string) {
             logger(`Disposing rendered output for ${id}`);
-            const disposeOutputFunc =
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                (window as any).ipywidgetsKernel?.disposeOutput || (global as any).ipywidgetsKernel?.disposeOutput;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const disposeOutputFunc = (window as any).ipywidgetsKernel?.disposeOutput;
             if (disposeOutputFunc) {
                 return disposeOutputFunc(id);
             }
