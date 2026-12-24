@@ -118,7 +118,9 @@ export function KernelSocketWrapper<T extends ClassType<IWebSocketLike>>(SuperCl
                     // `superHandler` call, a throwing hook would skip delivery entirely and the
                     // kernel would look connected while staying silent forever.
                     .catch((e) => logger.error(`Exception while handling messages: ${e}`))
-                    .then(() => superHandler(event, ...args));
+                    .then(() => superHandler(event, ...args))
+                    // A failing message handler must not make the next message skip its receive hooks.
+                    .catch((e) => logger.error(`Exception while handling messages: ${e}`));
                 // True value indicates there were handlers. We definitely have 'message' handlers.
                 return true;
             } else {

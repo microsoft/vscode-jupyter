@@ -69,4 +69,28 @@ suite('KernelSocketWrapper', () => {
 
         assert.deepEqual(await deliveredData, { data: payload, isBinary: false });
     });
+
+    test('Runs receive hooks for the next message after a message handler throws', async () => {
+        const Socket = KernelSocketWrapper(FakeWebSocket);
+        const socket = new Socket();
+        const hookData: unknown[] = [];
+
+        socket.addReceiveHook(async (data) => {
+            hookData.push(data);
+        });
+        const secondDelivered = new Promise<void>((resolve) => {
+            socket.on('message', (data) => {
+                if (data.toString() === 'first') {
+                    throw new Error('message handler failed');
+                }
+                resolve();
+            });
+        });
+
+        socket.emit('message', Buffer.from('first'), false);
+        socket.emit('message', Buffer.from('second'), false);
+        await secondDelivered;
+
+        assert.deepEqual(hookData, ['first', 'second']);
+    });
 });
