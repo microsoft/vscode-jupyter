@@ -730,7 +730,7 @@ export class CommandRegistry implements IDisposable, IExtensionSyncActivationSer
     }
 
     private async copyCellInInteractiveWindow(context?: NotebookCell) {
-        if (context) {
+        if (context?.notebook?.uri && context.metadata && typeof context.document?.getText === 'function') {
             const settings = this.configuration.getSettings(context.notebook.uri);
             const source = [
                 // Prepend cell marker to code
