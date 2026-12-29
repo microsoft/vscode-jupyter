@@ -36,6 +36,11 @@ import { DebugLocationTracker } from './debugLocationTracker';
 
 const KnownExcludedVariables = new Set<string>(['In', 'Out', 'exit', 'quit']);
 const MaximumRowChunkSizeForDebugger = 100;
+// A call that reads the variables of a stopped frame defines a helper in the kernel, calls it and deletes it
+// again. Two calls that overlap delete the helper the other one is about to use, so they are run one at a time.
+// This is how long a call waits for the one before it before it goes ahead anyway, so a stuck call cannot stop
+// the panel from updating.
+const MaximumWaitForPendingGetVariables = 3000;
 
 /**
  * Class responsible for computing variables while debugging.
@@ -53,6 +58,7 @@ export class DebuggerVariables
     private debuggingStarted = false;
     private currentVariablesReference = 0;
     private currentSeqNumsForVariables = new Set<Number>();
+    private pendingGetVariables: Promise<unknown> = Promise.resolve();
 
     constructor(
         @inject(IJupyterDebugService) @named(Identifiers.MULTIPLEXING_DEBUGSERVICE) private debugService: IDebugService,
@@ -82,7 +88,27 @@ export class DebuggerVariables
         throw new Error('Method not implemented.');
     }
 
-    public async getVariables(request: IJupyterVariablesRequest, kernel?: IKernel): Promise<IJupyterVariablesResponse> {
+    public getVariables(request: IJupyterVariablesRequest, kernel?: IKernel): Promise<IJupyterVariablesResponse> {
+        const result = this.waitForPendingGetVariables().then(() => this.getVariablesImpl(request, kernel));
+        this.pendingGetVariables = result.catch(noop);
+        return result;
+    }
+
+    private waitForPendingGetVariables(): Promise<void> {
+        const pending = this.pendingGetVariables;
+        return new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, MaximumWaitForPendingGetVariables);
+            void pending.then(() => {
+                clearTimeout(timer);
+                resolve();
+            });
+        });
+    }
+
+    private async getVariablesImpl(
+        request: IJupyterVariablesRequest,
+        kernel?: IKernel
+    ): Promise<IJupyterVariablesResponse> {
         // Listen to notebook events if we haven't already
         if (kernel) {
             this.watchKernel(kernel);
@@ -116,15 +142,17 @@ export class DebuggerVariables
             const chunkSize = request.pageSize ? request.pageSize : MaximumRowChunkSizeForDebugger;
             result.pageStartIndex = startPos;
 
+            // Read the rows from the list as it was when the request came in. A new stop replaces the list, and
+            // a row read back by index after an await would then come from the newer list, which shows a row
+            // twice or leaves one out (issue #17634).
+            const variables = this.lastKnownVariables;
             // Do one at a time. All at once doesn't work as they all have to wait for each other anyway
-            for (let i = startPos; i < startPos + chunkSize && i < this.lastKnownVariables.length; i += 1) {
-                const fullVariable = !this.lastKnownVariables[i].truncated
-                    ? this.lastKnownVariables[i]
-                    : await this.getFullVariable(this.lastKnownVariables[i]);
-                this.lastKnownVariables[i] = fullVariable;
+            for (let i = startPos; i < startPos + chunkSize && i < variables.length; i += 1) {
+                const fullVariable = !variables[i].truncated ? variables[i] : await this.getFullVariable(variables[i]);
+                variables[i] = fullVariable;
                 result.pageResponse.push(fullVariable);
             }
-            result.totalCount = this.lastKnownVariables.length;
+            result.totalCount = variables.length;
         }
 
         return result;
